@@ -1,5 +1,9 @@
 # 本地依赖、编辑器和独立的上游检出
-/.venv/
+/.venv*/
+/.autodl-env/
+/.cache/
+/kev/
+/kev-3090/
 /.vscode/
 /laya/
 /C-STANCE/
@@ -11,14 +15,22 @@ __pycache__/
 /data/
 /results/*
 !/results/laya_pilot/
+!/results/experiment_b/
+/results/experiment_b/*
+!/results/experiment_b/*.csv
 /paper/
 /辅助资料/
 /tutorial_figures/
 /docs/LEARNING.md
 /docs/archive/
-/docs/首次课程PR说明.md
+/docs/*课程PR说明.md
 .env
 .env.*
 *.safetensors
 *.pt
 *.pth
+*.npz
+*.parquet
+*.zip
+*.tar
+*.log

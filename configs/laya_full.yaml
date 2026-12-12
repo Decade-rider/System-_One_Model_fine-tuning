@@ -1,0 +1,54 @@
+# 方案 B：键 soft_ce 用于目录名，值 soft-ce 是 Laya 的损失名。
+model:
+  repo_id: convaiinnovations/laya-multilingual
+  revision: f935c1d79e8b3328927e9a25468ef2df487aa9b4
+  weights_sha256: 9d628fd971b700382ac6f65920a86f149777b2e748e0c955fb3b19695aa8f204
+  laya_commit: a105ae3e720666d8b75907ce2e77576344829718
+splits:
+  # 一行是“微博 × 待判断目标”。三个脚本分别读取 train、calibration、test。
+  train:
+    path: data/c_stance_subtaskA_train.jsonl
+    count: 33416
+    sha256: 79e405cd3b0de84d9805316f95bfb5d6b72c73ab5019deb570eaca17f46536b3
+  calibration:
+    path: data/c_stance_subtaskA_calibration.jsonl
+    count: 7284
+    sha256: ec9607810b9cf05bca8ae31a72f02978f29e5abc54e30efc15af5f6a1ae89309
+  test:
+    path: data/c_stance_subtaskA_test.jsonl
+    count: 7424
+    sha256: d07ab3e90932857904cdd3183b7cb00a7a39ad7517d8d66bb4a6c55e446fc03e
+labels: [支持, 反对, 中立]
+# 同时决定传给训练器的 loss 字符串和结果子目录。seeds 中同一个值配成一对实验。
+losses: {soft_ce: soft-ce, rlcd: rlcd}
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+output: results/laya_full
+device: cuda:0
+training:
+  epochs: 3                 # 固定取最后一轮，无早停和验证集选模
+  micro_batch: 8            # 一次前向、反向处理 8 个配对
+  grad_accum: 8             # 常规窗口累计 8 次反向后更新一次，共 64 个配对
+  head_lr: 0.0001
+  min_lr: 0.000001          # AdamW + CosineAnnealingLR，无 warmup
+  weight_decay: 0.01
+  grad_clip: 1.0
+  freeze_encoder: true      # 固定 mmBERT，以它的上下文表示训练决策头等非编码器参数
+  label_smoothing: 0.0      # 正确标签取 1，其余取 0，例如“反对”为 [0, 1, 0]
+  shuffle_options: []       # 保持三列语义顺序；训练样本的行序仍逐轮打乱
+  max_len: 1024
+  head_max_len: 256
+  amp: true
+  gradient_checkpointing: true  # 反向传播时重算部分激活以节省显存；模型文件在第 3 轮末保存
+  calib_frac: 0.0
+  calib_max: 0
+rlcd:
+  # 在每条样本的三类 logits 上产生 4 组扰动，噪声尺度按轮从 0.4 线性降至 0.1。
+  rl_samples: 4
+  sigma_start: 0.4
+  sigma_end: 0.1
+  w_sph: 0.75
+  w_rps: 1.0
+evaluation:
+  # 轮末 NLL、校准和测试均分批前向。ECE 按最高预测概率划分等宽区间。
+  batch_size: 8
+  ece_bins: 15

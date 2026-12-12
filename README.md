@@ -1,51 +1,115 @@
 # System One 决策模型与中文社交媒体立场识别
 
-给定微博正文和一个观点目标，预测作者的支持、反对或中立立场。项目关注不同决策路线的分类表现、概率质量与计算开销。本次提交覆盖 C-STANCE Subtask A 数据准备、经典 Laya-Multilingual 的首次冻结骨干微调，以及四项本地先导实验。
+给定微博正文和一个目标，预测作者持支持、反对还是中立立场。我们考察模型能否正确判断立场、预测概率是否可信，以及批量处理微博需要多少计算资源。
 
-在固定的 300 个独立验证配对上，原始模型、仅微调模型、微调加温度校准模型均答对 118 条。三种条件的 NLL 分别为 1.5989、1.4662、1.1706。查看研究安排、完整指标和六样本过拟合结果，请见[首次课程进展报告](BX2609501-潘崇林-08-Other-SystemOne立场识别.md)。
+[第二次进展报告](docs/second-pr/BX2609501-潘崇林-08-Other-SystemOne立场识别.md) · [实验 B 汇总数据](results/experiment_b/) · [首次进展报告](BX2609501-潘崇林-08-Other-SystemOne立场识别.md) · [首次课程 PR](https://github.com/CAI-testbooks/LLM-Course/pull/121)
 
-## 复现环境
+## 实验 B 的发现
 
-本次[课程 PR #121](https://github.com/CAI-testbooks/LLM-Course/pull/121)对应的[实验结果汇总](results/laya_pilot/summary.json)收录了逐轮损失、显存、权重变化、三条样本的 logits 与概率、300 条独立验证结果和六样本拟合结果。训练器直接导出的[校准切片报告](results/laya_pilot/train_report.json)使用 12 条拟合温度的样本，独立验证集的指标见结果汇总中的 `validation`。
+在 C-STANCE 子任务 A 上，使用 33,416 个训练配对、7,284 个校准配对和 7,424 个测试配对。Laya 微调组报告十个配对种子的均值，准确率同时列出样本标准差。Kev 使用种子 0。ECE 按最高置信度分 15 个等宽箱计算。
 
-实测环境为 WSL2、Python 3.12、PyTorch 2.9.1+cu128、RTX 5060 Laptop GPU。仓库中的 `pyproject.toml` 和 `uv.lock` 使用项目内可编辑安装的经典 Laya 源码。全新检出时，在项目根目录准备以下版本；已有相同版本的源码和缓存可直接复用。
+| 模型 | 准确率（%） | Macro-F1 | ECE 校准前 → 校准后 |
+|---|---:|---:|---:|
+| 原始 Laya | 42.32 | 0.4076 | 0.2875 → 0.0170 |
+| Laya · Soft CE | 44.25 ± 0.55 | 0.4361 | 0.0186 → 0.0167 |
+| Laya · RLCD | 43.65 ± 0.32 | 0.4288 | 0.0143 → 0.0150 |
+| 原始 Kev-0.8B | 47.24 | 0.4568 | 0.2945 → 0.0426 |
+| 微调 Kev-0.8B | 82.42 | 0.8242 | 0.0299 → 0.0058 |
+| 原始 Kev-4B | 57.49 | 0.5732 | 0.2449 → 0.0235 |
+| 微调 Kev-4B | 86.40 | 0.8639 | 0.0283 → 0.0101 |
+
+在冻结 Laya 编码器的条件下，RLCD 相对 Soft CE 的平均准确率低 0.60 个百分点，校准前 ECE 较低，NLL 与 Brier 分数较高。25 个检查点在温度缩放前后的预测类别均保持不变。
+
+联合微调后，Kev-4B 比 Kev-0.8B 多答对 295 个配对。在 RTX 5060 Laptop 8 GiB 上，二者单条延迟中位数分别为 330.97 和 62.49 毫秒，批量为 4 时的吞吐量分别为每秒 7.56 和 40.99 对。4B 的计时包含部分权重传输。后续实验将加入中文监督分类器和生成式语言模型。
+
+## 直接核查已发布的结果
+
+在仓库根目录用 Python 3.12 运行下列命令。只需标准库，无需 GPU、原始数据或模型。脚本核对结果行、配对差值、训练更新次数、可靠性分箱和测速对应的检查点，输出分类与概率指标。若需从原始候选分数重新计算指标，请按下文运行训练和评价。
+
+```bash
+python experiments/verify_experiment_b.py
+```
+
+| 报告内容 | 可核查的数据 |
+|---|---|
+| 表 7、表 8 | [Laya 42 行](results/experiment_b/laya_metrics.csv)、[Kev 8 行](results/experiment_b/kev_metrics.csv) |
+| 图 1、图 2 | [RLCD 减 Soft CE 的配对差值](results/experiment_b/laya_paired.csv)、[各非空分箱的样本数、正确数和平均置信度](results/experiment_b/reliability_bins.csv) |
+| 表 9 | [七个检查点在批量 1 和 4 下的测速](results/experiment_b/efficiency.csv)，微调模型取种子 0 |
+| 训练与补充实验 | [Laya 更新与资源](results/experiment_b/laya_training.csv)、[Kev 逐轮资源](results/experiment_b/kev_training.csv)、[Kev-0.8B 本地有效批量 64](results/experiment_b/kev_local_supplement.csv) |
+
+## 复现实验 B
+
+以下命令以 Linux x86-64 或 WSL2、Python 3.12、Git、uv 及可用的 NVIDIA CUDA 环境为前提。所有命令均从本仓库根目录运行。数据与权重由对应项目分发。训练会产生较大的权重与中间结果，请为各次运行预留空间。
+
+### 1. 固定上游源码和数据
 
 ```bash
 git clone https://github.com/NandhaKishorM/laya.git laya
 git -C laya checkout a105ae3e720666d8b75907ce2e77576344829718
 git clone https://github.com/chenyez/C-STANCE.git C-STANCE
 git -C C-STANCE checkout f1e99fc5b49e517ac90fbdf1bd19a5f254958809
-uv sync --locked
+git clone https://github.com/jaredpalmer/kev.git kev
+git -C kev checkout 8a7112ba714dabcf36c3ea76c31088f55c023ac6
+uv sync --locked --python 3.12
 mkdir -p data
-```
-
-将 `HF_HUB_CACHE` 指向自己的模型缓存。本项目 WSL 环境使用下方路径。仅在缓存中缺少指定快照时，使用 Hugging Face 的下载命令获取权重。
-
-```bash
-export HF_HUB_CACHE=/mnt/e/huggingface_cache
-uv run --locked python -c "import os; from huggingface_hub import snapshot_download; snapshot_download('convaiinnovations/laya-multilingual', revision='f935c1d79e8b3328927e9a25468ef2df487aa9b4', cache_dir=os.environ['HF_HUB_CACHE'])"
-```
-
-## 数据准备与首次训练
-
-从项目根目录运行。数据转换脚本复核两组标签冲突，已有转换文件会逐行校验；抽样脚本复核重复运行的样本与顺序。首次训练需要一个尚未使用的输出目录。已有本次训练检查点时，直接从权重验证开始。
-
-```bash
-export HF_HUB_OFFLINE=1
+export HF_HUB_CACHE="${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}"
 uv run --locked python prepare_c_stance_laya_jsonl.py
-uv run --locked python sample_c_stance_laya_jsonl.py
-uv run --locked laya-train --base "$HF_HUB_CACHE/models--convaiinnovations--laya-multilingual/snapshots/f935c1d79e8b3328927e9a25468ef2df487aa9b4" --data data/c_stance_subtaskA_train_sample120.jsonl --loss soft-ce --freeze-encoder --dry-run
-uv run --locked python experiments/laya_pilot/finetune.py
-uv run --locked python experiments/laya_pilot/verify_checkpoint.py
 ```
 
-## 四项先导实验
+[协议文件](configs/laya_full.yaml)登记类别顺序、划分指纹和 Laya 超参数。官方训练集的两组冲突沿用首次审计的裁决，保留原始记录号。官方 val 全部用于拟合温度，test 仅用于评估。重新生成时已有文件会逐行核对。
 
-| 实验 | 从项目根目录运行 | 复核内容 |
-|---|---|---|
-| 温度核查 | `uv run --locked python experiments/laya_pilot/inspect_temperature.py` | 缓冲区及配置温度，三分类有效温度由 1 变为 1.9278078 |
-| Logits 与概率 | `uv run --locked python experiments/laya_pilot/compare_logits.py` | 相同记录在两份权重与两种温度下的分数、概率及差值 |
-| 独立验证集 | `uv run --locked python experiments/laya_pilot/evaluate_validation.py` | 从官方 val 固定抽取 300 个配对，核查重叠并复算五项指标 |
-| 极小样本拟合 | `uv run --locked python experiments/laya_pilot/tiny_overfit.py` | 由原始检查点在内存中训练 6 条样本，比较前后答对数和 NLL |
+### 2. Laya 冻结编码器微调与校准
 
-首次微调的默认输出为 `results/c_stance_laya_soft_ce_120_seed0/`。逐次核查实验使用该目录和固定的初始快照。数据、模型权重和本地运行产物由上述步骤生成。
+实测使用 RTX 5060 Laptop、PyTorch 2.9.1+cu128。首次获取固定快照需联网，后续训练读取本地缓存。先用 `--list` 查看剩余组合。正式队列按种子 0 至 9 顺序运行两种目标，读取第三轮权重进行校准和测试。
+
+```bash
+uv run --locked python -c "from huggingface_hub import snapshot_download; snapshot_download('convaiinnovations/laya-multilingual', revision='f935c1d79e8b3328927e9a25468ef2df487aa9b4')"
+uv run --locked python experiments/laya_full/run_remaining.py --list
+uv run --locked python experiments/laya_full/run_remaining.py
+uv run --locked python experiments/laya_full/calibrate.py --all
+uv run --locked python experiments/laya_full/evaluate.py
+```
+
+结果写入 `results/laya_full/`。对照 `metrics.csv` 和 `paired_comparison.csv` 分别检查 42 行指标、20 行差值。训练中记录混合精度跳步，RLCD 共跳过 27 次，Soft CE 未跳步。
+
+### 3. Kev 两种规模的联合微调
+
+主实验使用 RTX 3090 24 GiB、PyTorch 2.8.0+cu128 和原生 PyTorch 算子。单独创建环境以免改变 Laya 的依赖。若在另一台机器上训练，请保留相同的源码检出、配置和三份 JSONL 的相对路径，并在该机器设置 `HF_HUB_CACHE`。
+
+```bash
+uv venv --python 3.12 .venv-3090
+uv pip install --python .venv-3090/bin/python torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python .venv-3090/bin/python torch==2.8.0 transformers==5.24.1 peft==0.21.3 accelerate==1.16.0 pydantic==2.14.4 pandas==3.1.2 pyarrow==26.0.1 numpy==2.3.2 pyyaml==6.0.2
+export KEV_RESULTS="$PWD/results/kev_3090"
+.venv-3090/bin/python experiments/kev_full/autodl.py prepare
+.venv-3090/bin/python experiments/kev_full/autodl.py both
+```
+
+`prepare` 按固定的适配器版本和各自的 `provenance.json` 获取骨干。已有缓存时也可直接运行 `both`，或用 `0.8b`、`4b` 单独运行。训练脚本联合更新已有的 LoRA 与指针头，冻结其余权重。有效批量为 256，显存不足时重算当前窗口，实测 0.8B、4B 的最终微批量分别为 128、64。
+
+每个规模的输出在 `$KEV_RESULTS/<规模>/formal/batch_256_torch/effective_256_stage_0GiB/seed_0/`，包含 `metrics.csv` 的四行结果。目录名中的 256 记录初始请求批量，实际微批量见 `physical_batch.txt`。
+
+### 4. 本地推理效率和补充运行
+
+回到第 2 步的设备和环境。确保本机的 `HF_HUB_CACHE` 已包含两种 Kev 快照及骨干，并将 `KEV_RESULTS` 指向第 3 步的输出根目录。跨设备运行时需在本地保留各自的 `checkpoint.pt`、`metrics.csv` 和两份 `*_test_batch256.npz`。测速还会读取第 2 步的 Laya 检查点与测试分数。
+
+```bash
+export KEV_RESULTS="$PWD/results/kev_3090"
+uv run --locked --with peft==0.21.3 --with accelerate==1.16.0 python experiments/inference_efficiency/benchmark.py
+```
+
+默认抽样种子 42，固定 256 个配对，预热后运行三遍。结果写入 `results/inference_efficiency/sample256/`。评估包含分词、前向和类别回传，排除加载与磁盘读写。设备不同会改变耗时、权重放置和实际微批量。
+
+附录中的 Kev-0.8B 补充运行使用有效批量 64，独立保存于 `results/kev_full/`。
+
+```bash
+KEV_RESULTS="$PWD/results/kev_full" uv run --locked --with peft==0.21.3 --with accelerate==1.16.0 python experiments/kev_full/run.py --model 0.8b --seed 0 --micro-batch 4 --effective-batch 64
+```
+
+### 版本与方法来源
+
+模型原理、损失函数与校准推导的来源见[报告第二章及参考文献](docs/second-pr/BX2609501-潘崇林-08-Other-SystemOne立场识别.md)。公开脚本统一了缓存和输出路径，数据冲突核验改用目标文本的 SHA-256。训练汇总保留当时的脚本指纹，Laya 的四次运行与其余十六次记录了两个版本的公共模块。复现实验使用本次发布的代码，原始检查点、逐条预测和完整日志留在本地。
+
+## 首次进展与先导实验
+
+[第一次提交的说明及复现命令](https://github.com/Decade-rider/System-_One_Model_fine-tuning/blob/93353f3cf7f2a97748752d1b781c6fc3dbc47802/README.md)记录了 120 条练习样本、300 个验证配对和六条样本的诊断过程。参见[先导结果](results/laya_pilot/summary.json)和[校准切片报告](results/laya_pilot/train_report.json)。

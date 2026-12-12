@@ -1132,6 +1132,16 @@ wheels = [
 ]
 
 [[package]]
+name = "pyarrow"
+version = "26.0.1"
+source = { registry = "https://mirrors.bfsu.edu.cn/pypi/web/simple" }
+sdist = { url = "https://mirrors.bfsu.edu.cn/pypi/web/packages/bc/5e/9cb2a56d5e293aab4e2fbecc5b0620d93227d66b8d5a63c554c31e1f80fe/pyarrow-26.0.1.tar.gz", hash = "sha256:93affcbd8a343e98dc19e9ec8fe17271ebf8fe98102d8b7454175074409f8b72", size = 1237985, upload-time = "2026-11-03T10:54:17.563Z" }
+wheels = [
+    { url = "https://mirrors.bfsu.edu.cn/pypi/web/packages/d3/79/e2fc9b1317b7a21e7bcd57eb035cac3fe72f47af3efe2ec3b4dea9a08a04/pyarrow-26.0.1-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:c718bf97a92a6dea97fd1062c3b9f9e2e83cb9cc926e752289fa4ffff41738f9", size = 55043763, upload-time = "2026-11-03T10:49:45.732Z" },
+    { url = "https://mirrors.bfsu.edu.cn/pypi/web/packages/d1/b1/c91322fc4c1800c1f7dd78f911b1dd74187acaeb246d86478a0f064f6af5/pyarrow-26.0.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:73534fbda7f73cab0791b569b93112d4c9e1546cedd0f309d1f69889beb6a08f", size = 58625736, upload-time = "2026-11-03T10:50:01.442Z" },
+]
+
+[[package]]
 name = "pycparser"
 version = "3.12"
 source = { registry = "https://mirrors.bfsu.edu.cn/pypi/web/simple" }
@@ -1410,6 +1420,8 @@ dependencies = [
     { name = "jupyterlab" },
     { name = "laya" },
     { name = "pandas" },
+    { name = "pyarrow" },
+    { name = "pyyaml" },
     { name = "torch" },
 ]
 
@@ -1419,6 +1431,8 @@ requires-dist = [
     { name = "jupyterlab" },
     { name = "laya", editable = "laya" },
     { name = "pandas" },
+    { name = "pyarrow" },
+    { name = "pyyaml" },
     { name = "torch", specifier = "==2.9.1+cu128", index = "https://mirrors.nju.edu.cn/pytorch/whl/cu128" },
 ]
 
