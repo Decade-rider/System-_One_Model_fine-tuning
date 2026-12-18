@@ -34,3 +34,13 @@ __pycache__/
 *.zip
 *.tar
 *.log
+/jeff-autodl/
+/qwen4-autodl/
+/docs/*课程论文*
+/课程论文*
+!/results/experiment_a/
+!/results/experiment_c/
+/results/experiment_a/*
+/results/experiment_c/*
+!/results/experiment_a/*.csv
+!/results/experiment_c/*.csv

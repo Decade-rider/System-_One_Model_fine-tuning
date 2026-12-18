@@ -1,0 +1,40 @@
+# 同一指令模型使用两种读出，Base 单独做生成式 SFT。由用户按 F5 启动。
+data_config: configs/laya_full.yaml
+models:
+  chat:
+    repo: Qwen/Qwen3.5-0.8B
+    revision: 2fc06364715b967f1860aea9cf38778875588b17
+    weights: 04b1c301231dd422b8860db31311ab2721511346a32cb1e079c4c4e5f1fe4696
+    tokenizer: 5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42
+    template: 273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80
+  base:
+    repo: Qwen/Qwen3.5-0.8B-Base
+    revision: dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68
+    weights: c2b1e5a17d9c1e27685d92ed9b382911ebb99955ecd89052d1721241adfbab6c
+    tokenizer: fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927
+prompt: |-
+  根据微博正文，判断作者对指定目标的立场。
+  微博正文：{text}
+  目标：{target}
+  A. 支持
+  B. 反对
+  C. 中立
+  仅输出一个选项字母。
+training:
+  seed: 0
+  epochs: 3
+  batch: 256
+  lr: 0.00002
+  min_lr: 0.000001
+  weight_decay: 0.01
+  grad_clip: 1.0
+  save_every: 20
+  # 右侧补齐宽度 -> 每次前后向条数。所有微批按有效样本数累积。
+  buckets: {96: 5, 128: 4, 160: 3, 192: 3, 256: 2, 384: 1}
+  cuda_graphs: true
+  lora:
+    r: 16
+    lora_alpha: 32
+    lora_dropout: 0.05
+    target_modules: [in_proj_b, in_proj_qkv, gate_proj, v_proj, o_proj, k_proj, up_proj, in_proj_z, in_proj_a, out_proj, down_proj, q_proj]
+inference_tokens: 3072

@@ -6,11 +6,14 @@ import json
 import os
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "experiments/kev_full"), str(ROOT / "experiments/laya_full")]
-import run as kev
+os.environ.setdefault("HF_HUB_CACHE", str(Path(os.getenv("HF_HOME", Path.home()/".cache/huggingface")) / "hub"))
+os.environ["HF_HUB_OFFLINE"] = "1"
+sys.path.insert(0, str(ROOT / "laya"))
+sys.path[:0] = [str(ROOT / "experiments/kev_full"), str(ROOT / "experiments/laya_full"), str(ROOT)]
 import common
 import numpy as np
 import pyarrow.parquet as pq
@@ -18,6 +21,7 @@ import torch
 
 MODELS = {
     "base": "Laya 原始", "soft_ce": "Laya Soft CE", "rlcd": "Laya RLCD",
+    "roberta": "RoBERTa 微调",
     "0.8b_base": "Kev-0.8B 原始", "0.8b": "Kev-0.8B 微调",
     "4b_base": "Kev-4B 原始", "4b": "Kev-4B 微调",
 }
@@ -50,7 +54,37 @@ def load(name, cfg, placement):
         scores = np.column_stack([ref[f"logit_{label}"].to_numpy() for label in cfg["labels"]])
         ref_ids = ref["source_record"].to_numpy()
         metrics = ROOT / "results/laya_full/metrics.csv"
+    elif name == "roberta":
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+        from experiments.roberta.prepare import snapshot, text_pair
+
+        seed = 0
+        path = ROOT / "results/roberta/seed_0"
+        run = common.read_json(path / "run.json")
+        identity = run["identity"]
+        digest = common.sha256(path / "model.safetensors")
+        if (digest != run["weights_sha256"] or not run["reload_check"] or identity["seed"] != seed
+                or identity["labels"] != cfg["labels"] or identity["splits"] != cfg["splits"]
+                or identity["precision"] != "bf16 autocast" or identity["torch"] != str(torch.__version__)):
+            raise ValueError("RoBERTa 正式权重、数据或推理配置不匹配")
+        tok = AutoTokenizer.from_pretrained(snapshot(identity["model"]), local_files_only=True)
+        model = AutoModelForSequenceClassification.from_pretrained(path, local_files_only=True).cuda().eval()
+        if model.config.id2label != dict(enumerate(cfg["labels"])):
+            raise ValueError("RoBERTa 标签顺序不一致")
+
+        def predict(rows):
+            # 与正式测试的句对、8 的倍数动态填充和 BF16 一致。每次由原文重新编码。
+            inputs = tok([text_pair(r) for r in rows], padding=True, pad_to_multiple_of=8,
+                         truncation=False, return_tensors="pt")
+            return model(**inputs.to("cuda")).logits
+
+        with np.load(path / "test.npz", allow_pickle=False) as z:
+            if json.loads(z["key"].item()) != [digest, cfg["splits"]["test"], cfg["labels"]]:
+                raise ValueError("RoBERTa 参考预测与所测权重不一致")
+            scores, ref_ids = z["scores"], z["ids"]
+        metrics = path.parent / "metrics.csv"
     else:
+        import run as kev
         size = name.removesuffix("_base")
         tag = "base" if name.endswith("_base") else "finetuned"
         path = Path(os.environ.get("KEV_RESULTS", ROOT / "results/kev_3090")) / size / "formal/batch_256_torch/effective_256_stage_0GiB/seed_0"
@@ -92,7 +126,17 @@ def measure(name, placement, cfg, rows, warm, indices, output):
     def forward(group):
         return predict(group).float().argmax(dim=1).cpu().numpy()
 
-    with torch.inference_mode():
+    amp = torch.autocast("cuda", dtype=torch.bfloat16) if name == "roberta" else nullcontext()
+    stats = time_predictions(name, forward, inputs, warm, ref[indices].argmax(axis=1), output, amp)
+    return dict(name=name, placement=placement, accuracy=float(formal["accuracy"]), macro_f1=float(formal["macro_f1"]),
+                stats=stats,device=torch.cuda.get_device_name(),torch=str(torch.__version__),test_sha256=cfg["splits"]["test"]["sha256"])
+
+
+def time_predictions(name, forward, inputs, warm, expected, output, amp=None):
+    """对原文输入计时。forward 返回 CPU 上的一维标签编号，expected 仅用于计时外核对。"""
+    if amp is None:
+        amp = nullcontext()
+    with torch.inference_mode(), amp:
         for b in (1, 4):
             for j in range(0, len(warm), b):
                 forward(warm[j:j+b])
@@ -115,9 +159,10 @@ def measure(name, placement, cfg, rows, warm, indices, output):
                     durations.append(ms)
                     samples.append([b,repeat,offset,len(group),ms])
                     labels.extend(pred.tolist())
-                agreement.append(float(np.mean(labels == ref[indices].argmax(axis=1))))
+                agreement.append(float(np.mean(np.asarray(labels) == expected)))
                 print(f"{name} batch={b} pass {repeat + 1}/3 completed", flush=True)
-            assert min(agreement) > .95, f"Reference label agreement {agreement}"
+            if min(agreement) <= .95:
+                raise ValueError(f"Reference label agreement {agreement}")
             stats[b] = dict(p50_ms=float(np.percentile(durations,50)),p95_ms=float(np.percentile(durations,95)),
                             pairs_s=3000*len(inputs)/sum(durations),peak_gib=torch.cuda.max_memory_allocated()/2**30,
                             agreement=min(agreement))
@@ -125,12 +170,12 @@ def measure(name, placement, cfg, rows, warm, indices, output):
             writer=csv.writer(f)
             writer.writerow(["batch","repeat","offset","pairs","ms"])
             writer.writerows(samples)
-        return dict(name=name, placement=placement, accuracy=float(formal["accuracy"]), macro_f1=float(formal["macro_f1"]),
-                    stats=stats,device=torch.cuda.get_device_name(),torch=str(torch.__version__),test_sha256=cfg["splits"]["test"]["sha256"])
+        return stats
 
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--roberta", action="store_true", help="Include the experiment A classifier")
     parser.add_argument("--full",action="store_true")
     parser.add_argument("--resume",action="store_true",help="Reuse completed model timings from this run directory")
     args=parser.parse_args()
@@ -141,17 +186,26 @@ def main():
     indices=np.arange(len(rows)) if args.full else np.sort(np.random.default_rng(42).choice(len(rows),256,replace=False))
     output=ROOT/"results/inference_efficiency"/("full" if args.full else "sample256")
     output.mkdir(parents=True,exist_ok=True)
-    np.savetxt(output/"test_indices.txt",indices,fmt="%d")
+    index_file = output / "test_indices.txt"
+    if index_file.exists():
+        if not np.array_equal(np.loadtxt(index_file, dtype=int), indices):
+            raise ValueError("测速配对的索引或行序与历史记录不同")
+    else:
+        np.savetxt(index_file, indices, fmt="%d")
     lines=["# 本地分类效率与正式测试准确率","",
-           f"RTX 5060 Laptop GPU，微调模型取 seed 0。准确率与 Macro-F1 来自 7,424 对正式测试；测速使用其中固定的 {len(indices):,} 对，按原行序运行 3 遍。样本索引从 0 开始，抽样种子 42。模型使用原评测精度（Laya FP32、Kev 骨干 BF16）。延迟覆盖内存中的正文与题目编码、前向、取最大值及标签编号返回 CPU。另用校准集预热；模型加载、磁盘读写、温度拟合及参考预测核对均在计时之外。","",
+           f"RTX 5060 Laptop GPU，微调模型取 seed 0。准确率与 Macro-F1 来自 7,424 对正式测试，测速使用其中固定的 {len(indices):,} 对，按原行序运行 3 遍。样本索引从 0 开始，抽样种子 42。Laya 使用 FP32，RoBERTa 使用 BF16 自动混合精度，Kev 骨干使用 BF16。延迟覆盖内存中的正文与题目编码、前向、取最大值及标签编号返回 CPU。用校准集前 16 对及正文最长的 4 对分别预热 batch 1 和 4。每批计时前后同步 CUDA，计时排除模型加载、磁盘读写、温度拟合及参考预测核对。","",
            "| 模型 | 权重放置 | 正式 Accuracy | 正式 Macro-F1 | 单条 P50 (ms) | 单条 P95 (ms) | batch 4 吞吐 (对/s) | batch 4 峰值已分配显存 (GiB) |","|---|---|---:|---:|---:|---:|---:|---:|"]
     for name,label in MODELS.items():
+        if name == "roberta" and not args.roberta:
+            continue
         placement = "GPU"
         if name.removesuffix("_base") == "4b" and torch.cuda.get_device_properties(0).total_memory <= 8 * 2**30:
             placement = "CPU embedding + 2 GiB MLP"
         result_path = output / f"{name}.json"
         if args.resume and result_path.exists():
             result = json.loads(result_path.read_text())
+            if name == "roberta" and result.get("weights_sha256") != common.sha256(ROOT / "results/roberta/seed_0/model.safetensors"):
+                raise ValueError("RoBERTa 测速缓存与正式权重不同")
             if (result["device"] != torch.cuda.get_device_name() or result["torch"] != str(torch.__version__)
                     or result["placement"] != placement or result["test_sha256"] != cfg["splits"]["test"]["sha256"]):
                 raise ValueError(f"Existing result has different conditions: {result_path}")
@@ -161,6 +215,9 @@ def main():
             torch.cuda.empty_cache()
             print(name,placement,flush=True)
             result=measure(name,placement,cfg,rows,warm,indices,output)
+            if name == "roberta":
+                result.update(seed=0, precision="bf16 autocast",
+                              weights_sha256=common.read_json(ROOT / "results/roberta/seed_0/run.json")["weights_sha256"])
             result_path.write_text(json.dumps(result,indent=2))
         a,b=result["stats"][1],result["stats"][4]
         lines.append(f"| {label} | {placement} | {result['accuracy']:.2%} | {result['macro_f1']:.4f} | {a['p50_ms']:.2f} | {a['p95_ms']:.2f} | {b['pairs_s']:.2f} | {b['peak_gib']:.2f} |")
